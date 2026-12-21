@@ -6,6 +6,7 @@ import sys
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from . import fetch
 from . import knowledge as K
@@ -29,6 +30,31 @@ Rules for answers built from these tools:
 mcp = MCPServer(name="forti-se", title="Fortinet SE knowledge (unofficial)", instructions=INSTRUCTIONS)
 _kb: K.Knowledge | None = None
 
+# Every tool only reads a local database: say so, for clients that gate tools on it.
+READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
+                            open_world_hint=False)
+
+# The rules also live in each tool description, because some MCP clients ignore the server's
+# instructions field.
+CITE = "End the answer with each result's citation: document, page and URL."
+SKU_RULE = ("Rules: quote SKUs exactly as returned and never build one from similar SKUs. If a "
+            "result has truncated=true, say the PDF conversion cut it off, show the raw line, and "
+            "tell the user to confirm the full SKU on the cited page. No pricing exists here. " + CITE)
+SPEC_RULE = ("Rules: quote spec values as printed (the raw field); they are 'up to' datasheet "
+             "figures, so mention the footnotes when test conditions matter. Never fill in a "
+             "missing spec from memory. " + CITE)
+SEARCH_RULE = ("Rules: answer only from the returned text; copy CLI exactly. If nothing relevant "
+               "comes back, say the documents don't cover it instead of answering from memory. " + CITE)
+
+
+def tool(rule: str | None = None):
+    """Register a read-only tool, appending the grounding rule to its description."""
+    def deco(fn):
+        if rule:
+            fn.__doc__ = (fn.__doc__ or "").rstrip() + "\n\n" + rule
+        return mcp.tool(annotations=READ_ONLY)(fn)
+    return deco
+
 
 def kb() -> K.Knowledge:
     global _kb
@@ -39,7 +65,7 @@ def kb() -> K.Knowledge:
     return _kb
 
 
-@mcp.tool()
+@tool(SKU_RULE)
 def lookup_sku(sku: str) -> dict:
     """Look up a Fortinet SKU / part number in the ordering guides.
 
@@ -50,7 +76,7 @@ def lookup_sku(sku: str) -> dict:
     return K.lookup_sku(kb(), sku)
 
 
-@mcp.tool()
+@tool(SKU_RULE)
 def find_skus(model: str,
               kind: Literal["hardware", "bundle", "subscription", "renewal", "license",
                             "accessory", "professional_services", "training"] | None = None) -> dict:
@@ -62,7 +88,7 @@ def find_skus(model: str,
     return K.find_skus(kb(), model, kind)
 
 
-@mcp.tool()
+@tool(SPEC_RULE)
 def get_specs(model: str, fields: list[str] | None = None) -> dict:
     """Datasheet specs for a FortiGate, FortiWiFi or FortiGate Rugged model.
 
@@ -74,7 +100,7 @@ def get_specs(model: str, fields: list[str] | None = None) -> dict:
     return K.get_specs(kb(), model, fields)
 
 
-@mcp.tool()
+@tool(SPEC_RULE)
 def compare_models(models: list[str], fields: list[str] | None = None) -> dict:
     """Side-by-side datasheet comparison of two or more FortiGate/FortiWiFi models.
 
@@ -103,10 +129,10 @@ def find_models(min_specs: dict[str, float] | None = None,
 
 
 find_models.__doc__ = find_models.__doc__.replace("{fields}", K.SPEC_FIELDS_HELP)
-mcp.tool()(find_models)
+tool(SPEC_RULE)(find_models)
 
 
-@mcp.tool()
+@tool(SEARCH_RULE)
 def search_ordering_guides(query: str, product: str | None = None, k: int = 6) -> dict:
     """Search the ordering guides' text (hybrid keyword + semantic).
 
@@ -116,7 +142,7 @@ def search_ordering_guides(query: str, product: str | None = None, k: int = 6) -
     return K.search_ordering_guides(kb(), query, product, k)
 
 
-@mcp.tool()
+@tool(SEARCH_RULE)
 def search_admin_guide(query: str, product: str | None = None, version: str | None = None,
                        k: int = 6) -> dict:
     """Search admin guides (FortiOS, FortiSwitchOS, FortiAP, FortiManager, FortiAnalyzer).
@@ -128,13 +154,13 @@ def search_admin_guide(query: str, product: str | None = None, version: str | No
     return K.search_admin_guide(kb(), query, product, version, k)
 
 
-@mcp.tool()
+@tool(SEARCH_RULE)
 def get_admin_section(section_id: int) -> dict:
     """Full text of an admin-guide section (section_id from search_admin_guide results)."""
     return K.get_admin_section(kb(), section_id)
 
 
-@mcp.tool()
+@tool()
 def list_sources() -> dict:
     """What is loaded: guides, versions, datasheet coverage, build time, source commits, update status."""
     return K.list_sources(kb())
