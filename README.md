@@ -48,7 +48,8 @@ ag-grabber ─┘   (GitHub Actions)   └─ forti-admin.db  (admin-guide secti
 
 ## Use it
 
-See [docs/SETUP.md](docs/SETUP.md) for Claude Code on Windows and macOS, LAN mode and the plugin.
+See [docs/SETUP.md](docs/SETUP.md) for Claude Code (plugin or MCP server), the Claude desktop app,
+other MCP clients such as FortiAgent, and LAN mode, on Windows and macOS.
 
 ## Build the databases yourself
 
