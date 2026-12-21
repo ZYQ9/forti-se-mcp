@@ -1,0 +1,161 @@
+"""MCP server: Fortinet ordering guides, datasheets and admin guides, with citations."""
+
+from __future__ import annotations
+
+import sys
+from typing import Literal
+
+from mcp.server.mcpserver import MCPServer
+
+from . import fetch
+from . import knowledge as K
+
+INSTRUCTIONS = """\
+Unofficial knowledge server over PUBLIC Fortinet documents: ordering guides (SKUs, bundles,
+licensing), FortiGate/FortiWiFi/Rugged datasheets (performance and hardware specs) and admin
+guides (FortiOS, FortiSwitchOS, FortiAP, FortiManager, FortiAnalyzer; 8.0 and 7.6).
+
+Rules for answers built from these tools:
+- Quote SKUs, model names and spec values exactly as returned. Never build or "pattern-fill" a
+  SKU from similar ones. If a result is flagged truncated, say the source conversion cut it off,
+  show the raw line, and tell the user to confirm the full SKU on the cited page.
+- 'DD' at the end of a guide SKU is the term placeholder (12, 36, 60 months...); [RC] is a
+  region code.
+- End every answer with its sources: document title, page, and URL from each result's citation.
+- If the tools return nothing, say the documents don't cover it. Do not answer from memory.
+- No pricing data exists here.
+"""
+
+mcp = MCPServer(name="forti-se", title="Fortinet SE knowledge (unofficial)", instructions=INSTRUCTIONS)
+_kb: K.Knowledge | None = None
+
+
+def kb() -> K.Knowledge:
+    global _kb
+    if _kb is None:
+        _kb = K.Knowledge.open()
+    else:
+        _kb.refresh()
+    return _kb
+
+
+@mcp.tool()
+def lookup_sku(sku: str) -> dict:
+    """Look up a Fortinet SKU / part number in the ordering guides.
+
+    Tries an exact match, then the guide's term placeholder (…-02-12 → …-02-DD), region
+    placeholders ([RC]), then prefix and substring. Returns each SKU's type (hardware, bundle,
+    subscription, renewal, license, ...), linked model, the verbatim guide line, and citations.
+    """
+    return K.lookup_sku(kb(), sku)
+
+
+@mcp.tool()
+def find_skus(model: str,
+              kind: Literal["hardware", "bundle", "subscription", "renewal", "license",
+                            "accessory", "professional_services", "training"] | None = None) -> dict:
+    """List the SKUs the ordering guides tie to a model (e.g. "FG-120G", "FortiWiFi 70G", "90G").
+
+    Grouped by kind: hardware, bundles (hardware + FortiGuard), renewals/subscriptions,
+    licenses. Each SKU has its guide pages and how the model link was made.
+    """
+    return K.find_skus(kb(), model, kind)
+
+
+@mcp.tool()
+def get_specs(model: str, fields: list[str] | None = None) -> dict:
+    """Datasheet specs for a FortiGate, FortiWiFi or FortiGate Rugged model.
+
+    Accepts "120G", "FG-120G", "FortiGate 120G", "FWF-70G", "VM04". Returns performance specs
+    (raw as printed and normalized values: throughput in Mbps), footnotes with test conditions,
+    hardware (interfaces, power, rack units) and a link to the datasheet spec page.
+    Optional `fields` limits the specs, e.g. ["threat_protection_throughput_mbps"].
+    """
+    return K.get_specs(kb(), model, fields)
+
+
+@mcp.tool()
+def compare_models(models: list[str], fields: list[str] | None = None) -> dict:
+    """Side-by-side datasheet comparison of two or more FortiGate/FortiWiFi models.
+
+    Rows that differ come first; includes hardware rows and interface lists, with one datasheet
+    citation per model.
+    """
+    return K.compare_models(kb(), models, fields)
+
+
+def find_models(min_specs: dict[str, float] | None = None,
+                max_specs: dict[str, float] | None = None,
+                form_factor: Literal["appliance", "vm"] | None = None,
+                family: Literal["FortiGate", "FortiWiFi", "FortiGate Rugged"] | None = None,
+                desktop: bool | None = None,
+                sort_by: str | None = None,
+                limit: int = 20) -> dict:
+    """Sizing: find datasheet models that meet spec thresholds, smallest first.
+
+    Throughput fields are in Mbps (2 Gbps = 2000). Example: min_specs=
+    {"threat_protection_throughput_mbps": 2000, "ipsec_tunnels_g2g": 200}, desktop=true.
+    Spec fields: {fields}
+    """
+    return K.find_models(kb(), {"min_specs": min_specs, "max_specs": max_specs,
+                                "form_factor": form_factor, "family": family, "desktop": desktop,
+                                "sort_by": sort_by, "limit": limit})
+
+
+find_models.__doc__ = find_models.__doc__.replace("{fields}", K.SPEC_FIELDS_HELP)
+mcp.tool()(find_models)
+
+
+@mcp.tool()
+def search_ordering_guides(query: str, product: str | None = None, k: int = 6) -> dict:
+    """Search the ordering guides' text (hybrid keyword + semantic).
+
+    Use for licensing rules, bundle contents, selection guidance and anything not covered by
+    the SKU tools. `product` filters on guide title/category, e.g. "FortiSwitch", "SASE".
+    """
+    return K.search_ordering_guides(kb(), query, product, k)
+
+
+@mcp.tool()
+def search_admin_guide(query: str, product: str | None = None, version: str | None = None,
+                       k: int = 6) -> dict:
+    """Search admin guides (FortiOS, FortiSwitchOS, FortiAP, FortiManager, FortiAnalyzer).
+
+    Defaults to the newest minor of each product; pass version="7.6" to pin. `product` accepts
+    names like "FortiOS", "FortiGate", "FortiManager". Results include chapter, section, page and
+    a PDF link to the exact page; use get_admin_section for a whole section.
+    """
+    return K.search_admin_guide(kb(), query, product, version, k)
+
+
+@mcp.tool()
+def get_admin_section(section_id: int) -> dict:
+    """Full text of an admin-guide section (section_id from search_admin_guide results)."""
+    return K.get_admin_section(kb(), section_id)
+
+
+@mcp.tool()
+def list_sources() -> dict:
+    """What is loaded: guides, versions, datasheet coverage, build time, source commits, update status."""
+    return K.list_sources(kb())
+
+
+def run(http: bool = False, host: str = "127.0.0.1", port: int = 8765, auto_update: bool = True) -> None:
+    if auto_update:
+        if fetch.db_dir() is None:
+            res = fetch.update(force=True)   # first run: we need data before serving
+            if res.get("error"):
+                print(f"forti-se-mcp: could not download databases: {res['error']}", file=sys.stderr)
+        else:
+            fetch.update_in_background()
+    if http:
+        import anyio
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        security = None
+        if host not in ("127.0.0.1", "localhost"):
+            # LAN mode: clients reach us by IP or hostname, so Host-header checks would reject them.
+            security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        anyio.run(lambda: mcp.run_streamable_http_async(host=host, port=port, transport_security=security))
+    else:
+        mcp.run("stdio")

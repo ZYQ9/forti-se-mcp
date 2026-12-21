@@ -1,0 +1,99 @@
+name: Build databases
+
+on:
+  schedule:
+    - cron: "40 6 * * *"     # daily: cheap check, builds only if a source repo changed
+    - cron: "0 13 * * 1"     # Monday, after og-grabber (03:17) and ds-grabber (11:17)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild even if no source changed"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "src/forti_se_mcp/build/**"
+      - "src/forti_se_mcp/embed.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/build-dbs.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dbs
+  cancel-in-progress: false
+
+env:
+  FORTI_SE_MODEL_CACHE: ${{ github.workspace }}/.model-cache
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Compare source HEADs with the latest release
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FORTI_SE_REPO: ${{ github.repository }}
+        run: uv run --frozen forti-se-mcp check
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true' || github.event_name == 'push' || inputs.force
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: .model-cache
+          key: fastembed-bge-small-en-v1.5
+
+      - name: Unit tests
+        run: uv run --frozen python -m unittest discover -s tests -v
+
+      - name: Fetch previous build (to reuse unchanged embeddings)
+        run: |
+          mkdir -p prev
+          for f in forti-core.db forti-admin.db; do
+            if gh release download db-latest -p "$f.gz" -D prev 2>/dev/null; then gunzip -f "prev/$f.gz"; fi
+          done
+          ls -la prev
+
+      - name: Build
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: uv run --frozen forti-se-mcp build --out dist --cache build-cache --prev prev
+
+      - name: Golden queries against the new build
+        env:
+          FORTI_SE_DB_DIR: ${{ github.workspace }}/dist
+        run: uv run --frozen python -m unittest tests.test_golden -v
+
+      - name: Publish release
+        run: |
+          BID=$(jq -r .build_id dist/build_info.json)
+          ASSETS="dist/forti-core.db.gz dist/forti-admin.db.gz dist/build_info.json"
+          NOTES="Automated database build $BID. Sources: $(jq -c .sources dist/build_info.json)"
+          # Dated release, kept for rollback.
+          gh release create "db-$BID" $ASSETS --title "Databases $BID" --notes "$NOTES" --latest=false || \
+            gh release upload "db-$BID" $ASSETS --clobber
+          # Moving pointer that clients download from.
+          gh release delete db-latest --cleanup-tag --yes || true
+          gh release create db-latest $ASSETS --title "Databases (latest)" --notes "$NOTES" \
+            --target "$GITHUB_SHA" --latest=false
+          # Keep the five newest dated releases.
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("db-2"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+            | xargs -r -n1 gh release delete --cleanup-tag --yes

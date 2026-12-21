@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "forti-se": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/ZYQ9/forti-se-mcp", "forti-se-mcp", "serve"]
+    }
+  }
+}

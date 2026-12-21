@@ -1,0 +1,16 @@
+{
+  "name": "forti-se",
+  "owner": { "name": "forti-se-mcp contributors" },
+  "metadata": {
+    "description": "Unofficial tools for Fortinet presales work, built on Fortinet's public documents. Not affiliated with Fortinet."
+  },
+  "plugins": [
+    {
+      "name": "forti-se-knowledge",
+      "source": "./plugin",
+      "description": "Cited answers from Fortinet ordering guides, datasheets and admin guides (unofficial; public documents only).",
+      "version": "0.1.0",
+      "category": "productivity"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+build-cache/
+*.db
+*.db-wal
+*.db-shm
+*.db.gz
+.claude/settings.local.json
+build.log

@@ -1,0 +1,9 @@
+{
+  "name": "forti-se-knowledge",
+  "version": "0.1.0",
+  "description": "Unofficial. SKU lookup, model specs and comparison, sizing and admin-guide search over Fortinet's public documents, with page-level citations. Not affiliated with Fortinet.",
+  "author": { "name": "forti-se-mcp contributors" },
+  "homepage": "https://github.com/ZYQ9/forti-se-mcp",
+  "license": "MIT",
+  "keywords": ["fortinet", "fortigate", "sku", "ordering-guide", "datasheet", "admin-guide"]
+}
