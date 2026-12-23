@@ -1,4 +1,4 @@
-"""Write forti-core.db and forti-admin.db."""
+"""Write forti-core.db, forti-admin.db and forti-datasheets.db."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite_vec
 
 from .. import embed
-from . import ag, ds, og
+from . import ag, ds, library, og
 from .sources import Source
 
 SCHEMA_VERSION = "1"
@@ -120,6 +120,21 @@ CREATE TABLE chunks(id INTEGER PRIMARY KEY, guide_id INTEGER, section_id INTEGER
   heading_path TEXT, page INTEGER, text TEXT, text_hash TEXT);
 CREATE INDEX chunks_guide_ix ON chunks(guide_id);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(heading_path, text, content='chunks', content_rowid='id',
+  tokenize='porter unicode61');
+CREATE VIRTUAL TABLE chunks_vec USING vec0(embedding float[{embed.DIM}]);
+"""
+
+
+DATASHEET_SCHEMA = f"""
+CREATE TABLE ds_docs(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, title TEXT, url TEXT, last_updated TEXT);
+CREATE TABLE products(id INTEGER PRIMARY KEY, model_id TEXT, model_norm TEXT, code_norm TEXT,
+  product TEXT, doc_id INTEGER, first_page INTEGER);
+CREATE INDEX products_norm_ix ON products(model_norm);
+CREATE INDEX products_code_ix ON products(code_norm);
+CREATE TABLE product_specs(product_id INTEGER, ord INTEGER, section TEXT, label TEXT, value TEXT,
+  page INTEGER, column_head TEXT, PRIMARY KEY(product_id, ord));
+CREATE TABLE chunks(id INTEGER PRIMARY KEY, guide_id INTEGER, page INTEGER, text TEXT, text_hash TEXT);
+CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id',
   tokenize='porter unicode61');
 CREATE VIRTUAL TABLE chunks_vec USING vec0(embedding float[{embed.DIM}]);
 """
@@ -232,6 +247,44 @@ def build_admin(out: Path, ag_src: Source, prev: Path | None, log=print) -> dict
     con.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
     _embed_chunks(con, items, prev_vecs, log)
     info = _build_info(con, [ag_src], "admin")
+    con.commit()
+    con.execute("VACUUM")
+    con.close()
+    return info
+
+
+def build_datasheets(out: Path, ds_src: Source, prev: Path | None, log=print) -> dict | None:
+    loaded = library.load(ds_src.path)
+    if loaded is None:
+        log("datasheet library… not in ds-grabber yet, skipped")
+        return None
+    docs, products = loaded
+    log("datasheet library…")
+    prev_vecs = _previous_vectors(prev)
+    con = _connect(out / "forti-datasheets.db")
+    con.executescript(DATASHEET_SCHEMA)
+    ids, items = {}, []
+    for did, d in enumerate(docs, 1):
+        ids[d.slug] = did
+        con.execute("INSERT INTO ds_docs VALUES (?,?,?,?,?)", (did, d.slug, d.title, d.url, d.last_updated))
+        for page, text in d.chunks:
+            embed_text = f"{d.title}\n{text}"
+            h = _text_hash(embed_text)
+            cur = con.execute("INSERT INTO chunks(guide_id,page,text,text_hash) VALUES (?,?,?,?)",
+                              (did, page, text, h))
+            items.append((cur.lastrowid, h, embed_text))
+    for pid, p in enumerate(products, 1):
+        con.execute("INSERT INTO products VALUES (?,?,?,?,?,?,?)",
+                    (pid, p["model_id"], library.norm_model(p["model_id"]),
+                     library.norm_model(p["model_id"].partition("-")[2]), p["product"],
+                     ids[p["doc"]], p["pages"][0]))
+        con.executemany("INSERT INTO product_specs VALUES (?,?,?,?,?,?,?)",
+                        [(pid, i, s["section"], s["label"], s["value"], s["page"], s["column"])
+                         for i, s in enumerate(p["specs"])])
+    log(f"  {len(docs)} datasheets, {len(products)} product records, {len(items)} chunks")
+    con.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+    _embed_chunks(con, items, prev_vecs, log)
+    info = _build_info(con, [ds_src], "datasheets")
     con.commit()
     con.execute("VACUUM")
     con.close()

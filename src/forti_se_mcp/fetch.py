@@ -1,7 +1,7 @@
 """Find the databases, and keep them current from GitHub Releases.
 
 Layout of the data folder (outside any synced folder):
-    <data>/builds/<build_id>/forti-core.db, forti-admin.db, build_info.json
+    <data>/builds/<build_id>/forti-core.db, forti-admin.db, forti-datasheets.db, build_info.json
     <data>/current.json   -> {"build_id": ...}
     <data>/state.json     -> last check time, last error
 
@@ -26,7 +26,7 @@ from platformdirs import user_data_dir
 REPO = os.environ.get("FORTI_SE_REPO", "ZYQ9/forti-se-mcp")
 TAG = os.environ.get("FORTI_SE_RELEASE_TAG", "db-latest")
 CHECK_EVERY = 24 * 3600
-FILES = ("forti-core.db", "forti-admin.db")
+FILES = ("forti-core.db", "forti-admin.db", "forti-datasheets.db")
 _lock = threading.Lock()
 
 
@@ -96,7 +96,9 @@ def update(force: bool = False) -> dict:
                 info = r.json()
                 bid = info["build_id"]
                 current = _read(d / "current.json").get("build_id")
-                if bid == current and db_dir():
+                # An older version of this package may have fetched this build without the newer files.
+                complete = all((d / "builds" / bid / n).exists() for n in FILES if n in info["files"])
+                if bid == current and complete:
                     state["last_error"] = None
                     _write(d / "state.json", state)
                     return {"updated": False, "build_id": bid}
@@ -123,8 +125,14 @@ def update(force: bool = False) -> dict:
                         raise RuntimeError(f"{name}: checksum mismatch")
                 (part / "build_info.json").write_text(json.dumps(info, indent=2))
                 final = d / "builds" / bid
-                shutil.rmtree(final, ignore_errors=True)
-                os.replace(part, final)
+                if bid == current and final.exists():      # add the missing files, keep open ones
+                    for f in part.iterdir():
+                        if not (final / f.name).exists():
+                            os.replace(f, final / f.name)
+                    shutil.rmtree(part, ignore_errors=True)
+                else:
+                    shutil.rmtree(final, ignore_errors=True)
+                    os.replace(part, final)
                 _write(d / "current.json", {"build_id": bid})
                 _cleanup(d, keep={bid, current})
                 state["last_error"] = None

@@ -9,7 +9,7 @@ An MCP server that gives Claude (and any MCP client) one shared, cited source fo
 | Source | What you can ask | Upstream |
 |---|---|---|
 | Ordering guides | SKU lookup, SKUs for a model, bundle/licensing text | [og-grabber](https://github.com/ZYQ9/og-grabber) |
-| Datasheets | Specs, model comparison, sizing by thresholds (FortiGate, FortiWiFi, Rugged) | [ds-grabber](https://github.com/ZYQ9/ds-grabber) |
+| Datasheets | Specs and comparison for every product line with a spec table (FortiSwitch, FortiAP, FortiMail, FortiWeb...), full-text search over all datasheets, sizing by thresholds (FortiGate, FortiWiFi) | [ds-grabber](https://github.com/ZYQ9/ds-grabber) |
 | Admin guides | FortiOS, FortiSwitchOS, FortiAP, FortiManager, FortiAnalyzer (8.0 and 7.6) | [ag-grabber](https://github.com/ZYQ9/ag-grabber) |
 
 Every result carries a citation: the document, the page, a URL that opens the PDF on that page,
@@ -23,7 +23,9 @@ and the grabber commit the data was built from.
 | `find_skus` | "SKUs for a FortiGate 120G" grouped by hardware, bundle, renewal, subscription |
 | `get_specs` | Datasheet specs, footnotes, interfaces, power |
 | `compare_models` | Side-by-side specs, differences first |
-| `find_models` | Sizing: "threat protection ≥ 2 Gbps, desktop" |
+| `find_models` | Firewall sizing: "threat protection ≥ 2 Gbps, desktop" |
+| `list_datasheet_models` | Which models have spec tables, by product line |
+| `search_datasheets` | Features, use cases and tables in any datasheet |
 | `search_ordering_guides` | Licensing rules, bundle contents, selection guidance |
 | `search_admin_guide` | How-to and reference; newest minor by default, `version="7.6"` to pin |
 | `get_admin_section` | Whole admin-guide section |
@@ -34,7 +36,8 @@ and the grabber commit the data was built from.
 ```
 og-grabber ─┐                      ┌─ forti-core.db   (SKU mentions, datasheet specs, OG text)
 ds-grabber ─┼─ forti-se-mcp build ─┤
-ag-grabber ─┘   (GitHub Actions)   └─ forti-admin.db  (admin-guide sections and chunks)
+ag-grabber ─┘   (GitHub Actions)   ├─ forti-admin.db  (admin-guide sections and chunks)
+                                   └─ forti-datasheets.db  (all datasheets: text, specs per model)
                        │
                 GitHub Release "db-latest"  ──►  forti-se-mcp serve (downloads, checks daily)
 ```

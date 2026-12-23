@@ -69,5 +69,43 @@ class Golden(unittest.TestCase):
         self.assertTrue(r["results"])
 
 
+    def need_datasheets(self):
+        if self.kb.datasheets is None:
+            self.skipTest("build has no forti-datasheets.db")
+
+    def product(self, name):
+        return {(s["section"], s["label"]): s["raw"] for s in self.K.get_specs(self.kb, name)["results"][0]["specs"]}
+
+    def test_product_specs_keep_columns_apart(self):
+        self.need_datasheets()
+        poe = ("Hardware Specifications", "PoE Power Budget")
+        self.assertEqual(self.product("FS-108F-POE")[poe], "65 W")
+        self.assertEqual(self.product("FortiSwitch 108F-FPOE")[poe], "130 W")
+        # Same label under two test conditions must stay two rows.
+        routing = [v for (_, l), v in self.product("FML-900G").items() if l.startswith("Email Routing")]
+        self.assertEqual(routing, ["1.3 million", "320 K"])
+
+    def test_product_names_resolve(self):
+        self.need_datasheets()
+        for name in ("FS-108F-POE", "fortiswitch 108f poe", "108F-POE"):
+            self.assertEqual(self.K.get_specs(self.kb, name)["results"][0]["model_id"], "FS-108F-POE", name)
+        self.assertEqual(self.K.get_specs(self.kb, "FS-9999Z")["results"], [])
+
+    def test_compare_products(self):
+        self.need_datasheets()
+        r = self.K.compare_models(self.kb, ["FAP-231K", "FAP-441K"])
+        self.assertEqual(r["models"], ["FAP-231K", "FAP-441K"])
+        self.assertTrue(r["specs"][0]["differs"])
+
+    def test_datasheet_coverage_and_search(self):
+        self.need_datasheets()
+        m = self.K.list_datasheet_models(self.kb)["models"]
+        for line, least in (("FortiGate", 40), ("FortiSwitch", 50), ("FortiAP", 10), ("FortiMail", 5), ("FortiWeb", 5)):
+            self.assertGreaterEqual(len(m[line]), least, line)
+        r = self.K.search_datasheets(self.kb, "remote browser isolation", product="FortiSASE")
+        self.assertTrue(r["results"])
+        self.assertIn("#page=", r["results"][0]["citation"]["url"])
+
+
 if __name__ == "__main__":
     unittest.main()

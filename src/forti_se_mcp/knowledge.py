@@ -1,4 +1,4 @@
-"""Query layer over forti-core.db and forti-admin.db.
+"""Query layer over forti-core.db, forti-admin.db and forti-datasheets.db.
 
 Every function returns plain dicts, and every result carries a citation
 (document title, URL with #page=N where the source has pages, and the source
@@ -17,6 +17,7 @@ import sqlite_vec
 
 from . import embed, fetch
 from .build.ds import model_alias_candidates
+from .build.library import norm_model
 
 RRF_K = 60
 SPEC_FIELDS_HELP = (
@@ -41,7 +42,7 @@ def _open(path: Path) -> sqlite3.Connection:
 
 
 class Knowledge:
-    """Both databases, reopened when an update swaps in a newer build."""
+    """The databases, reopened when an update swaps in a newer build."""
 
     def __init__(self, db_dir: Path):
         self.lock = threading.RLock()
@@ -52,8 +53,10 @@ class Knowledge:
         core, admin = db_dir / "forti-core.db", db_dir / "forti-admin.db"
         self.core = _open(core) if core.exists() else None
         self.admin = _open(admin) if admin.exists() else None
+        sheets = db_dir / "forti-datasheets.db"      # absent in builds made before it existed
+        self.datasheets = _open(sheets) if sheets.exists() else None
         self.info = {}
-        for name, con in (("core", self.core), ("admin", self.admin)):
+        for name, con in (("core", self.core), ("admin", self.admin), ("datasheets", self.datasheets)):
             if con is not None:
                 self.info[name] = dict(con.execute("SELECT key, value FROM build_info").fetchall())
 
@@ -68,22 +71,25 @@ class Knowledge:
 
     def refresh(self) -> None:
         d = fetch.db_dir()
-        if d is not None and d != self.db_dir:
+        added = self.datasheets is None and d is not None and (d / "forti-datasheets.db").exists()
+        if d is not None and (d != self.db_dir or added):
             with self.lock:
-                old = (self.core, self.admin)
+                old = (self.core, self.admin, self.datasheets)
                 self._load(d)
                 for c in old:
                     if c is not None:
                         c.close()
 
     def need(self, which: str) -> sqlite3.Connection:
-        con = self.core if which == "core" else self.admin
+        con = {"core": self.core, "admin": self.admin, "datasheets": self.datasheets}[which]
         if con is None:
-            raise RuntimeError(f"forti-{which}.db is not loaded (folder: {self.db_dir}).")
+            raise RuntimeError(f"forti-{which}.db is not loaded (folder: {self.db_dir}). "
+                               "Run `forti-se-mcp update` to download the current build.")
         return con
 
     def source_ref(self, key: str) -> dict:
-        db = "admin" if key == "ag" else "core"
+        db = {"ag": "admin", "lib": "datasheets"}.get(key, "core")
+        key = "ds" if key == "lib" else key
         info = self.info.get(db, {})
         return {"repo": info.get(f"source_{key}_repo"), "commit": (info.get(f"source_{key}_sha") or "")[:10],
                 "commit_date": info.get(f"source_{key}_date")}
@@ -339,9 +345,17 @@ def _model_record(kb: Knowledge, model_id: str, fields: list[str] | None = None,
 def get_specs(kb: Knowledge, model: str, fields: list[str] | None = None) -> dict:
     ids = _datasheet_ids(kb, model)
     if not ids:
+        rows = _product_rows(kb, model)
+        if rows:
+            notes = ["Rows are as printed on the datasheet; values are not normalized."]
+            if len({r["model_id"] for r in rows}) > 1:
+                notes.append(f"'{model}' matches {', '.join(sorted({r['model_id'] for r in rows}))}. "
+                             "Showing all; ask which one if unclear.")
+            return {"query": model, "notes": notes,
+                    "results": [_product_record(kb, r, fields) for r in rows[:6]]}
         return {"query": model, "results": [], "notes": [
-            "No datasheet data for this model. The datasheet set covers FortiGate, FortiWiFi and "
-            "FortiGate Rugged only; do not supply specs from memory."]}
+            "No spec table for this model. Use list_datasheet_models to see what is covered, or "
+            "search_datasheets for text; do not supply specs from memory."]}
     notes = []
     if len(ids) > 1:
         notes.append(f"'{model}' matches {', '.join(ids)}. Showing all; ask which one if unclear.")
@@ -350,6 +364,8 @@ def get_specs(kb: Knowledge, model: str, fields: list[str] | None = None) -> dic
 
 def compare_models(kb: Knowledge, models: list[str], fields: list[str] | None = None) -> dict:
     recs, missing, notes = [], [], []
+    if not any(_datasheet_ids(kb, m) for m in models):
+        return _compare_products(kb, models, fields)
     for m in models:
         ids = _datasheet_ids(kb, m)
         if not ids:
@@ -386,7 +402,8 @@ def compare_models(kb: Knowledge, models: list[str], fields: list[str] | None = 
                               if str(i.get("raw", "")).strip() not in ("", "—", "–", "-")] for r in recs}
     rows.sort(key=lambda x: not x["differs"])
     if missing:
-        notes.append(f"No datasheet data for: {', '.join(missing)}.")
+        notes.append(f"No FortiGate/FortiWiFi datasheet data for: {', '.join(missing)}. Other product "
+                     "lines can only be compared with each other; use get_specs for one model.")
     return {"models": [r["model_id"] for r in recs], "notes": notes, "specs": rows,
             "hardware": hw_rows, "interfaces": ifaces,
             "citations": {r["model_id"]: r["citation"] for r in recs}}
@@ -429,6 +446,127 @@ def find_models(kb: Knowledge, filters: dict) -> dict:
     return {"filters": filters, "sorted_by": f"{sort} ascending (smallest model that fits first)",
             "results": results,
             "notes": ["Datasheet values are 'up to' figures; check the footnotes for test conditions."]}
+
+
+# ------------------------------------------------------------------ datasheets, all products
+
+def _product_rows(kb: Knowledge, model: str) -> list[sqlite3.Row]:
+    """Product records for 'FS-108F', 'FortiSwitch 108F' or '108F'; fullest datasheet per model."""
+    con = kb.datasheets
+    if con is None:
+        return []
+    families = {r["product"]: r["p"] for r in con.execute(
+        "SELECT product, substr(model_id, 1, instr(model_id, '-') - 1) AS p FROM products GROUP BY product")}
+    text = model.strip()
+    names = [text]
+    for name in sorted(families, key=len, reverse=True):
+        m = re.match(re.escape(name) + r"(?=[^a-z]|$)", text, re.I)
+        if m:
+            names = [f"{families[name]}-{text[m.end():]}"]
+            break
+    sql = ("SELECT p.*, d.title, d.url, d.last_updated, "
+           "(SELECT count(*) FROM product_specs s WHERE s.product_id = p.id) AS n "
+           "FROM products p JOIN ds_docs d ON d.id = p.doc_id WHERE {} ORDER BY n DESC, p.id")
+    key = norm_model(names[0])
+    if not key:
+        return []
+    rows = con.execute(sql.format("p.model_norm = ?"), (key,)).fetchall()
+    if not rows and re.match(r"[A-Z]{0,2}\d", key):          # bare code such as 108F-POE
+        rows = con.execute(sql.format("p.code_norm = ?"), (key,)).fetchall()
+    best: dict[str, sqlite3.Row] = {}
+    for r in rows:
+        best.setdefault(r["model_id"], r)
+    return list(best.values())
+
+
+def _product_record(kb: Knowledge, r: sqlite3.Row, fields: list[str] | None = None) -> dict:
+    con = kb.need("datasheets")
+    specs, heads = [], []
+    for s in con.execute("SELECT * FROM product_specs WHERE product_id = ? ORDER BY ord", (r["id"],)):
+        if fields and not any(f.lower().replace("_", " ") in s["label"].lower() for f in fields):
+            continue
+        specs.append({"section": s["section"], "label": s["label"], "raw": s["value"], "page": s["page"]})
+        if s["column_head"] not in heads:
+            heads.append(s["column_head"])
+    others = [o["title"] for o in con.execute(
+        "SELECT DISTINCT d.title FROM products p JOIN ds_docs d ON d.id = p.doc_id "
+        "WHERE p.model_id = ? AND p.doc_id != ?", (r["model_id"], r["doc_id"]))]
+    rec = {"model_id": r["model_id"], "family": r["product"], "printed_as": heads, "specs": specs,
+           "citation": _ds_cite(kb, r, specs[0]["page"] if specs else r["first_page"])}
+    if others:
+        rec["also_in"] = others
+    return rec
+
+
+def _ds_cite(kb: Knowledge, d, page: int) -> dict:
+    return {"document": d["title"], "page": page, "url": _page_url(d["url"], page),
+            "library_last_updated": d["last_updated"], "source": kb.source_ref("lib")}
+
+
+def _compare_products(kb: Knowledge, models: list[str], fields: list[str] | None) -> dict:
+    recs, notes, missing = [], [], []
+    for m in models:
+        rows = _product_rows(kb, m)
+        if not rows:
+            missing.append(m)
+            continue
+        if len(rows) > 1:
+            notes.append(f"'{m}' matched {', '.join(r['model_id'] for r in rows)}; using "
+                         f"{rows[0]['model_id']}. Name the product line to pick another.")
+        recs.append(_product_record(kb, rows[0], fields))
+    table: dict[tuple, dict] = {}
+    for r in recs:
+        seen: dict[tuple, int] = {}
+        for s in r["specs"]:
+            k = (norm_model(s["section"] or ""), norm_model(s["label"]))
+            n = seen[k] = seen.get(k, 0) + 1           # repeated labels stay separate rows
+            row = table.setdefault((*k, n), {"section": s["section"], "label": s["label"], "values": {}})
+            row["values"][r["model_id"]] = s["raw"]
+    rows = []
+    for row in table.values():
+        vals = {r["model_id"]: row["values"].get(r["model_id"]) for r in recs}
+        rows.append({**row, "values": vals, "differs": len(set(vals.values())) > 1})
+    rows.sort(key=lambda x: not x["differs"])
+    if missing:
+        notes.append(f"No spec table for: {', '.join(missing)}.")
+    if any(None in r["values"].values() for r in rows):
+        notes.append("null means that datasheet has no row with this label, not that the feature is absent.")
+    return {"models": [r["model_id"] for r in recs], "notes": notes, "specs": rows,
+            "citations": {r["model_id"]: r["citation"] for r in recs}}
+
+
+def list_datasheet_models(kb: Knowledge, product: str | None = None) -> dict:
+    out: dict[str, list[str]] = {}
+    if kb.core is not None:
+        for r in kb.core.execute("SELECT family, model_id FROM models ORDER BY rowid"):
+            out.setdefault(r["family"], []).append(r["model_id"])
+    if kb.datasheets is not None:
+        for r in kb.datasheets.execute("SELECT product, model_id FROM products GROUP BY model_id ORDER BY min(id)"):
+            out.setdefault(r["product"], []).append(r["model_id"])
+    if product:
+        p = norm_model(product)
+        out = {k: v for k, v in out.items() if p in norm_model(k) or norm_model(k) in p}
+    notes = [] if out else ["No product line with spec tables matches; try search_datasheets."]
+    return {"product_filter": product, "models": out, "notes": notes}
+
+
+def search_datasheets(kb: Knowledge, query: str, product: str | None = None, k: int = 6) -> dict:
+    con = kb.need("datasheets")
+    allowed, notes = None, []
+    if product:
+        p = norm_model(product)
+        allowed = {r["id"] for r in con.execute("SELECT id, title, slug FROM ds_docs")
+                   if p in norm_model(r["title"]) or p in norm_model(r["slug"])}
+        if not allowed:
+            notes.append(f"No datasheet title matched '{product}'; searched all datasheets.")
+            allowed = None
+    results = []
+    for cid, score in hybrid(con, query, allowed, k):
+        r = con.execute("SELECT c.page, c.text, d.title, d.url, d.last_updated FROM chunks c "
+                        "JOIN ds_docs d ON d.id = c.guide_id WHERE c.id = ?", (cid,)).fetchone()
+        results.append({"datasheet": r["title"], "page": r["page"], "score": round(score, 4),
+                        "text": r["text"], "citation": _ds_cite(kb, r, r["page"])})
+    return {"query": query, "product_filter": product, "notes": notes, "results": results}
 
 
 # ------------------------------------------------------------------ admin guides
@@ -507,6 +645,11 @@ def list_sources(kb: Knowledge) -> dict:
             "SELECT title, category, status, url FROM og_guides ORDER BY category, title")]
         out["datasheet_models"] = kb.core.execute("SELECT count(*) FROM models").fetchone()[0]
         out["datasheet_families"] = [r[0] for r in kb.core.execute("SELECT DISTINCT family FROM models")]
+    if kb.datasheets is not None:
+        out["datasheets"] = [dict(r) for r in kb.datasheets.execute(
+            "SELECT title, last_updated, url FROM ds_docs ORDER BY title")]
+        out["product_spec_models"] = {r[0]: r[1] for r in kb.datasheets.execute(
+            "SELECT product, count(DISTINCT model_id) FROM products GROUP BY product ORDER BY product")}
     if kb.admin is not None:
         out["admin_guides"] = [f"{r['product']} {r['version']} {r['guide_title']}" for r in
                                kb.admin.execute("SELECT * FROM ag_guides ORDER BY product, minor")]

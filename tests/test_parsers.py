@@ -5,6 +5,7 @@ import unittest
 from forti_se_mcp.build import ag, og
 from forti_se_mcp.build import skus as S
 from forti_se_mcp.build.ds import model_alias_candidates
+from forti_se_mcp.build.library import split_page
 
 # og-next-generation-firewall.md, page 3 (pdfplumber text, wraps included).
 NGFW_P3 = """FORTIGATE 30G 50G 70G 90G 120G 200G
@@ -21,6 +22,15 @@ FG-70G-POE-BDL-809-
 Hardware Bundle DD
 FG-51G-SFP-POE-BDL-
 FG-71G-POE-BDL-809-DD""".splitlines()
+
+
+class LibraryTests(unittest.TestCase):
+    def test_split_table_repeats_header(self):
+        rows = "\n".join(f"| label {i} | value {i} |" for i in range(200))
+        parts = split_page("Intro\n\n| Spec | FS-108F |\n|---|---|\n" + rows)
+        self.assertGreater(len(parts), 2)
+        self.assertTrue(all("| Spec | FS-108F |" in p for p in parts[1:]))
+        self.assertEqual(sum(p.count("| label ") for p in parts), 200)
 
 
 class SkuTests(unittest.TestCase):

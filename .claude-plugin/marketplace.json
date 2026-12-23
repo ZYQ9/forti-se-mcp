@@ -9,7 +9,7 @@
       "name": "forti-se-knowledge",
       "source": "./plugin",
       "description": "Cited answers from Fortinet ordering guides, datasheets and admin guides (unofficial; public documents only).",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "category": "productivity"
     }
   ]

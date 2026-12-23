@@ -13,7 +13,7 @@ from . import knowledge as K
 
 INSTRUCTIONS = """\
 Unofficial knowledge server over PUBLIC Fortinet documents: ordering guides (SKUs, bundles,
-licensing), FortiGate/FortiWiFi/Rugged datasheets (performance and hardware specs) and admin
+licensing), datasheets for every product line (specs per model, plus full text) and admin
 guides (FortiOS, FortiSwitchOS, FortiAP, FortiManager, FortiAnalyzer; 8.0 and 7.6).
 
 Rules for answers built from these tools:
@@ -90,19 +90,23 @@ def find_skus(model: str,
 
 @tool(SPEC_RULE)
 def get_specs(model: str, fields: list[str] | None = None) -> dict:
-    """Datasheet specs for a FortiGate, FortiWiFi or FortiGate Rugged model.
+    """Datasheet specs for any Fortinet model: FortiGate, FortiSwitch, FortiAP, FortiMail, FortiWeb...
 
     Accepts "120G", "FG-120G", "FortiGate 120G", "FWF-70G", "VM04". Returns performance specs
     (raw as printed and normalized values: throughput in Mbps), footnotes with test conditions,
     hardware (interfaces, power, rack units) and a link to the datasheet spec page.
     Optional `fields` limits the specs, e.g. ["threat_protection_throughput_mbps"].
+
+    Other products ("FS-124F-POE", "FortiAP 231K", "FML-900G") return every printed spec row with
+    its section, value as printed and page; there `fields` matches words in the row label, e.g.
+    ["PoE", "Switching Capacity"].
     """
     return K.get_specs(kb(), model, fields)
 
 
 @tool(SPEC_RULE)
 def compare_models(models: list[str], fields: list[str] | None = None) -> dict:
-    """Side-by-side datasheet comparison of two or more FortiGate/FortiWiFi models.
+    """Side-by-side datasheet comparison of two or more models of the same product line.
 
     Rows that differ come first; includes hardware rows and interface lists, with one datasheet
     citation per model.
@@ -117,7 +121,8 @@ def find_models(min_specs: dict[str, float] | None = None,
                 desktop: bool | None = None,
                 sort_by: str | None = None,
                 limit: int = 20) -> dict:
-    """Sizing: find datasheet models that meet spec thresholds, smallest first.
+    """Firewall sizing: find FortiGate/FortiWiFi models that meet spec thresholds, smallest first.
+    For other products, use list_datasheet_models and compare_models.
 
     Throughput fields are in Mbps (2 Gbps = 2000). Example: min_specs=
     {"threat_protection_throughput_mbps": 2000, "ipsec_tunnels_g2g": 200}, desktop=true.
@@ -140,6 +145,23 @@ def search_ordering_guides(query: str, product: str | None = None, k: int = 6) -
     the SKU tools. `product` filters on guide title/category, e.g. "FortiSwitch", "SASE".
     """
     return K.search_ordering_guides(kb(), query, product, k)
+
+
+@tool(SEARCH_RULE)
+def search_datasheets(query: str, product: str | None = None, k: int = 6) -> dict:
+    """Search the text and tables of every Fortinet datasheet (hybrid keyword + semantic).
+
+    Covers all product lines and services: FortiSwitch, FortiAP, FortiExtender, FortiMail,
+    FortiSASE, FortiEDR, transceivers, antennas and more. Use for features, use cases, accessories
+    and products without a per-model spec table. `product` filters on the datasheet title.
+    """
+    return K.search_datasheets(kb(), query, product, k)
+
+
+@tool()
+def list_datasheet_models(product: str | None = None) -> dict:
+    """Models that have a datasheet spec table, by product line. Filter with `product`, e.g. "FortiSwitch"."""
+    return K.list_datasheet_models(kb(), product)
 
 
 @tool(SEARCH_RULE)

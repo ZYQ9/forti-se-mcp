@@ -66,7 +66,7 @@ jobs:
       - name: Fetch previous build (to reuse unchanged embeddings)
         run: |
           mkdir -p prev
-          for f in forti-core.db forti-admin.db; do
+          for f in forti-core.db forti-admin.db forti-datasheets.db; do
             if gh release download db-latest -p "$f.gz" -D prev 2>/dev/null; then gunzip -f "prev/$f.gz"; fi
           done
           ls -la prev
@@ -85,6 +85,7 @@ jobs:
         run: |
           BID=$(jq -r .build_id dist/build_info.json)
           ASSETS="dist/forti-core.db.gz dist/forti-admin.db.gz dist/build_info.json"
+          if [ -f dist/forti-datasheets.db.gz ]; then ASSETS="$ASSETS dist/forti-datasheets.db.gz"; fi
           NOTES="Automated database build $BID. Sources: $(jq -c .sources dist/build_info.json)"
           # Dated release, kept for rollback.
           gh release create "db-$BID" $ASSETS --title "Databases $BID" --notes "$NOTES" --latest=false || \

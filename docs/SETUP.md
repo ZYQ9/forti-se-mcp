@@ -212,7 +212,7 @@ Notes:
 
 | Variable | Purpose |
 |---|---|
-| `FORTI_SE_DB_DIR` | Use a fixed folder with `forti-core.db` and `forti-admin.db`; turns off updates |
+| `FORTI_SE_DB_DIR` | Use a fixed folder with `forti-core.db`, `forti-admin.db` and `forti-datasheets.db`; turns off updates |
 | `FORTI_SE_DATA_DIR` | Change the managed data folder |
 | `FORTI_SE_MODEL_CACHE` | Where the embedding model is cached |
 | `FORTI_SE_REPO` | Release source repo (default `ZYQ9/forti-se-mcp`) |

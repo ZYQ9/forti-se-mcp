@@ -15,7 +15,8 @@ def _build(args) -> None:
     out.mkdir(parents=True, exist_ok=True)
     cache = Path(args.cache).resolve()
     local = {"og": args.og, "ds": args.ds, "ag": args.ag}
-    src = {k: sources.fetch(k, cache, Path(v) if v else None) for k, v in local.items()}
+    needed = {"core": ("og", "ds"), "admin": ("ag",), "datasheets": ("ds",)}.get(args.only, tuple(local))
+    src = {k: sources.fetch(k, cache, Path(local[k]) if local[k] else None) for k in needed}
     for s in src.values():
         print(f"{s.repo}: {s.sha[:10]} ({s.commit_date})")
     prev = Path(args.prev).resolve() if args.prev else None
@@ -26,6 +27,10 @@ def _build(args) -> None:
     if args.only in (None, "admin"):
         infos["forti-admin.db"] = writer.build_admin(out, src["ag"],
                                                      prev / "forti-admin.db" if prev else None)
+    if args.only in (None, "datasheets"):
+        info = writer.build_datasheets(out, src["ds"], prev / "forti-datasheets.db" if prev else None)
+        if info:
+            infos["forti-datasheets.db"] = info
     if not args.no_package:
         m = writer.package(out, infos)
         print(json.dumps(m, indent=2))
@@ -69,6 +74,8 @@ def _query(args) -> None:
         "specs": lambda: K.get_specs(kb, args.terms[0]),
         "compare": lambda: K.compare_models(kb, args.terms),
         "find-models": lambda: K.find_models(kb, json.loads(args.terms[0])),
+        "models": lambda: K.list_datasheet_models(kb, " ".join(args.terms) or None),
+        "ds": lambda: K.search_datasheets(kb, " ".join(args.terms), product=args.product),
         "og": lambda: K.search_ordering_guides(kb, " ".join(args.terms), product=args.product),
         "ag": lambda: K.search_admin_guide(kb, " ".join(args.terms), product=args.product,
                                            version=args.version),
@@ -110,7 +117,7 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--out", default="dist")
     b.add_argument("--cache", default="build-cache", help="where source repos are cloned")
     b.add_argument("--prev", help="folder with a previous build, to reuse embeddings")
-    b.add_argument("--only", choices=["core", "admin"])
+    b.add_argument("--only", choices=["core", "admin", "datasheets"])
     b.add_argument("--og", help="use a local og-grabber checkout")
     b.add_argument("--ds", help="use a local ds-grabber checkout")
     b.add_argument("--ag", help="use a local ag-grabber checkout")
@@ -126,6 +133,7 @@ def main(argv: list[str] | None = None) -> None:
 
     q = sub.add_parser("query", help="run a tool from the command line (prints JSON)")
     q.add_argument("what", choices=["sku", "skus", "specs", "compare", "find-models", "og", "ag",
+                                    "models", "ds",
                                     "section", "sources"])
     q.add_argument("terms", nargs="*")
     q.add_argument("--kind")

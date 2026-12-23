@@ -21,9 +21,11 @@ wrong part number in a quote is worse than "the guide doesn't say".
 |---|---|
 | "What is FC-10-F120G-809-02-36?" | `lookup_sku` |
 | "SKUs for a FortiGate 120G" | `find_skus` (filter with `kind`: hardware, bundle, renewal, subscription) |
-| "Specs of the 120G" | `get_specs` |
+| "Specs of the 120G", "PoE budget of an FS-124F-POE" | `get_specs` (any product line) |
 | "90G vs 120G" | `compare_models` |
 | "Firewall for 1.5 Gbps threat protection, desktop" | `find_models` (throughput in Mbps), then `compare_models` on the top 2–3 |
+| "Which FortiSwitch models are there?" | `list_datasheet_models` |
+| Features, use cases, accessories in a datasheet | `search_datasheets` |
 | Bundle contents, licensing rules, anything else in a guide | `search_ordering_guides` |
 
 ## Grounding rules
@@ -38,8 +40,10 @@ wrong part number in a quote is worse than "the guide doesn't say".
   license, support.
 - **Model links** in `find_skus` carry a `link` value. `sku` and `column`/`header` are reliable;
   `decoded` means the model code inside the SKU matched; mention it if it matters.
-- **Datasheets cover FortiGate, FortiWiFi and FortiGate Rugged only.** For other products, use the
-  ordering guide text and say there is no datasheet data.
+- **Datasheets cover every product line**, but only hardware and VM models have spec tables. If
+  `get_specs` finds nothing, try `search_datasheets`; if that has nothing either, say so.
+- **Sizing with `find_models` is FortiGate/FortiWiFi only.** For other lines, list the models and
+  compare candidates.
 - **No pricing.** Give the SKUs to price.
 - **Cite every answer**: end with the documents and pages used, with the citation URLs (they open
   the PDF on that page).
